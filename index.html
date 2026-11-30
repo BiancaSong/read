@@ -662,8 +662,12 @@ function stopSpeak(){
 
 /* ---------------- step 2: 녹음 ----------------
    MediaRecorder가 만드는 webm은 윈도우 기본 재생기와 카카오톡에서 열리지 않는다.
-   마이크 입력을 직접 받아 16kHz 모노 wav로 만든다. wav는 어디서나 재생된다. */
-var REC_RATE = 16000;
+   마이크 입력을 직접 받아 모노 mp3(실패 시 wav)로 만든다.
+   2026-11-30 음질 수정: 지지직 소리의 원인이던 단순 평균 다운샘플을
+   저역통과(windowed-sinc) 리샘플러로 바꾸고, 24kHz · 48kbps로 올렸다. */
+var REC_RATE = 24000;   // mp3 샘플레이트
+var REC_KBPS = 48;      // mp3 비트레이트 (1분 ≈ 360KB)
+var WAV_RATE = 16000;   // mp3 인코더를 못 불러올 때만 쓰는 wav (용량 때문에 16kHz 유지)
 var MAX_SEC = 600;
 
 function startRec(){
@@ -671,7 +675,9 @@ function startRec(){
     fail("이 브라우저에서는 녹음을 쓸 수 없습니다. 크롬 또는 사파리 최신 버전에서 열어 주세요.");
     return;
   }
-  navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, channelCount:1 } })
+  /* 녹음 중에는 소리가 나지 않으므로 에코 제거가 필요 없다. 안드로이드에서 에코 제거를 켜면
+     통화용 마이크 모드로 바뀌어 음질이 떨어지고, 잡음 제거는 단어 사이를 뚝뚝 끊어 지글거림을 만든다. */
+  navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:true, channelCount:1 } })
   .then(function(stream){
     media.stream = stream;
     var AC = window.AudioContext || window.webkitAudioContext;
@@ -700,9 +706,14 @@ function startRec(){
 
 /* 최신 브라우저는 AudioWorklet, 안 되면 ScriptProcessor로 폴백 */
 function attachCapture(src){
-  var code = "class R extends AudioWorkletProcessor{process(i){var c=i[0]&&i[0][0];" +
-             "if(c)this.port.postMessage(new Float32Array(c));return true}}" +
-             "registerProcessor('rec-tap',R)";
+  /* 128샘플마다 메시지를 보내면 저사양 폰에서 오디오 스레드가 밀려 소리가 튄다.
+     2048샘플씩 모아서 한 번에 넘긴다. */
+  var code = "class R extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0;" +
+             "this.port.onmessage=()=>{if(this.n){this.port.postMessage(this.b.slice(0,this.n));this.n=0}}}" +
+             "process(i){var c=i[0]&&i[0][0];if(!c)return true;var k=0;while(k<c.length){" +
+             "var m=Math.min(c.length-k,2048-this.n);this.b.set(c.subarray(k,k+m),this.n);this.n+=m;k+=m;" +
+             "if(this.n===2048){var o=this.b;this.port.postMessage(o,[o.buffer]);this.b=new Float32Array(2048);this.n=0}}" +
+             "return true}}registerProcessor('rec-tap',R)";
   if(media.ctx.audioWorklet && window.AudioWorkletNode){
     var url = URL.createObjectURL(new Blob([code], { type:"application/javascript" }));
     return media.ctx.audioWorklet.addModule(url).then(function(){
@@ -746,30 +757,46 @@ function tickRec(){
 }
 
 function stopRec(){
-  if(!media.active) return;
-  media.active = false;
+  if(!media.active || media.stopping) return;
+  media.stopping = true;
   clearInterval(media.timer); media.timer = 0;
   if(media.raf) cancelAnimationFrame(media.raf);
   media.raf = 0;
-
+  /* 워클릿에 모여 있던 마지막 조각까지 받은 뒤 마무리 */
+  var port = media.node && media.node.port;
+  if(port){ try{ port.postMessage("flush"); }catch(e){} setTimeout(finishStop, 120); }
+  else finishStop();
+}
+function finishStop(){
+  media.stopping = false;
+  media.active = false;
   var rate = media.ctx ? media.ctx.sampleRate : 48000;
   var chunks = media.chunks, peak = media.peak;
   cleanupAudio();
 
-  var pcm = downsample(mergeChunks(chunks), rate, REC_RATE);
-  S.pcm = pcm;
-  S.dur = pcm.length / REC_RATE;
+  var raw = mergeChunks(chunks);
+  chunks = null;
+  S.pcm = null;
+  S.dur = raw.length / rate;
   S.peak = peak;
   S.converting = 0.01;
   paintDock();
 
   loadLame().then(function(ok){
-    if(!ok) return Promise.reject(new Error("lame unavailable"));
-    return encodeMp3(pcm, REC_RATE, function(f){ S.converting = f; paintDock(); });
-  }).then(function(blob){
-    finishRecording(blob, "audio/mpeg", "mp3");
+    var target = ok ? REC_RATE : WAV_RATE;
+    return resampleAsync(raw, rate, target, function(f){ S.converting = 0.01 + f*0.29; paintDock(); })
+    .then(function(pcm){
+      softLimit(pcm);
+      S.pcm = pcm;
+      if(!ok) return finishRecording(encodeWav(pcm, target), "audio/wav", "wav");
+      return encodeMp3(pcm, target, function(f){ S.converting = 0.3 + f*0.7; paintDock(); })
+        .then(function(blob){ finishRecording(blob, "audio/mpeg", "mp3"); })
+        .catch(function(){ finishRecording(encodeWav(resampleSync(raw, rate, WAV_RATE), WAV_RATE), "audio/wav", "wav"); });
+    });
   }).catch(function(){
-    finishRecording(encodeWav(pcm, REC_RATE), "audio/wav", "wav");
+    var pcm = resampleSync(raw, rate, WAV_RATE);
+    softLimit(pcm);
+    finishRecording(encodeWav(pcm, WAV_RATE), "audio/wav", "wav");
   });
 }
 function finishRecording(blob, mime, ext){
@@ -794,6 +821,7 @@ function cleanupAudio(){
   try{ if(media.sink) media.sink.disconnect(); }catch(e){}
   if(media.stream) media.stream.getTracks().forEach(function(t){ t.stop(); });
   if(media.ctx && media.ctx.state !== "closed"){ try{ media.ctx.close(); }catch(e){} }
+  media.stopping = false;
   media.node = null; media.sink = null; media.stream = null; media.ctx = null; media.analyser = null;
   media.chunks = []; media.samples = 0;
 }
@@ -805,16 +833,98 @@ function mergeChunks(chunks){
   for(i=0;i<chunks.length;i++){ out.set(chunks[i], o); o += chunks[i].length; }
   return out;
 }
-function downsample(buf, from, to){
-  if(to >= from || !buf.length) return buf;
-  var ratio = from / to, n = Math.floor(buf.length / ratio), out = new Float32Array(n);
-  for(var i=0;i<n;i++){
-    var a = Math.floor(i*ratio), b = Math.floor((i+1)*ratio), sum = 0, c = 0;
-    if(b > buf.length) b = buf.length;
-    for(var j=a;j<b;j++){ sum += buf[j]; c++; }
-    out[i] = c ? sum / c : 0;
+/* 리샘플러 (windowed-sinc, Blackman 창).
+   예전 방식(몇 샘플씩 단순 평균)은 8kHz 이상 소리(s, sh, ch, 숨소리, 마이크 잡음)를
+   걸러내지 못하고 들리는 대역으로 접어 넣어 '지지직' 소리를 만들었다.
+   이 필터는 새 샘플레이트의 절반 위 소리를 약 60~80dB 깎은 뒤 샘플을 고른다. */
+function gcd(a, b){ while(b){ var t = a % b; a = b; b = t; } return a; }
+function makeResampler(from, to){
+  var ratio = from / to;
+  var fc = 0.5 * Math.min(1, to / from) * 0.90;   // 차단 주파수(입력 샘플 기준 cycles/sample)
+  var ZC = 16;                                    // 한쪽 영점 개수
+  var W = ZC / (2 * fc);                          // 한쪽 폭(입력 샘플 수)
+  var kern = function(x){
+    x = Math.abs(x);
+    if(x >= W) return 0;
+    var s = x === 0 ? 1 : Math.sin(2*Math.PI*fc*x) / (2*Math.PI*fc*x);
+    return s * (0.42 + 0.5*Math.cos(Math.PI*x/W) + 0.08*Math.cos(2*Math.PI*x/W));
+  };
+  /* 48k→24k, 44.1k→24k처럼 비율이 정수비면 위상별 가중치를 미리 계산해 둔다 (빠름) */
+  var g = gcd(from, to), L = to / g, M = from / g, K = Math.ceil(W), T = 2*K + 1;
+  if(L <= 4000 && L * T <= 400000){
+    var wt = new Float32Array(L * T);
+    for(var ph=0; ph<L; ph++){
+      var frac = ((ph * M) % L) / L, sum = 0;
+      for(var k=0;k<T;k++){ var v = kern((k - K) - frac); wt[ph*T + k] = v; sum += v; }
+      for(var k2=0;k2<T;k2++) wt[ph*T + k2] /= sum;
+    }
+    return { ratio:ratio, L:L, M:M, K:K, T:T, wt:wt, kern:kern, W:W };
   }
+  return { ratio:ratio, kern:kern, W:W };
+}
+function resampleRange(R, buf, out, i0, i1){
+  var n = buf.length, i, j, acc;
+  if(R.wt){
+    var L = R.L, M = R.M, K = R.K, T = R.T, wt = R.wt;
+    for(i=i0;i<i1;i++){
+      var num = i * M, base = Math.floor(num / L), ph = i % L, s0 = base - K, w0 = ph * T;
+      acc = 0;
+      if(s0 >= 0 && s0 + T <= n){
+        for(j=0;j<T;j++) acc += buf[s0 + j] * wt[w0 + j];
+      }else{
+        var ws = 0;
+        for(j=0;j<T;j++){ var q = s0 + j; if(q < 0 || q >= n) continue; acc += buf[q] * wt[w0 + j]; ws += wt[w0 + j]; }
+        acc = ws ? acc / ws : 0;
+      }
+      out[i] = acc;
+    }
+    return;
+  }
+  var ratio = R.ratio, W = R.W, kern = R.kern;
+  for(i=i0;i<i1;i++){
+    var t = i * ratio, a = Math.ceil(t - W), b = Math.floor(t + W), sw = 0;
+    if(a < 0) a = 0;
+    if(b > n - 1) b = n - 1;
+    acc = 0;
+    for(j=a;j<=b;j++){ var h = kern(j - t); acc += buf[j] * h; sw += h; }
+    out[i] = sw ? acc / sw : 0;
+  }
+}
+function resampleSync(buf, from, to){
+  if(from === to || !buf.length) return buf;
+  var R = makeResampler(from, to), n = Math.floor(buf.length * to / from), out = new Float32Array(n);
+  resampleRange(R, buf, out, 0, n);
   return out;
+}
+/* 긴 녹음에서도 화면이 멈추지 않게 2초 분량씩 나눠 처리 */
+function resampleAsync(buf, from, to, onProgress){
+  return new Promise(function(resolve, reject){
+    if(from === to || !buf.length) return resolve(buf);
+    var R = makeResampler(from, to), n = Math.floor(buf.length * to / from), out = new Float32Array(n);
+    var pos = 0, STEP = to * 2;
+    (function step(){
+      try{
+        var end = Math.min(pos + STEP, n);
+        resampleRange(R, buf, out, pos, end);
+        pos = end;
+        if(onProgress) onProgress(pos / n);
+        if(pos < n) return setTimeout(step, 0);
+        resolve(out);
+      }catch(e){ reject(e); }
+    })();
+  });
+}
+/* 큰 소리가 1을 넘으면 그대로 잘려 '빠직' 소리가 난다. 0.8 위만 부드럽게 눌러 준다. */
+function softLimit(x){
+  var T = 0.8, R = 1 - T;
+  for(var i=0;i<x.length;i++){
+    var v = x[i], a = v < 0 ? -v : v;
+    if(a > T){
+      var y = T + R * Math.tanh((a - T) / R);
+      x[i] = v < 0 ? -y : y;
+    }
+  }
+  return x;
 }
 /* mp3 변환. 용량이 wav의 1/8이라 업로드가 훨씬 가볍다.
    CDN이 막히면 wav로 자동 폴백하므로 없어도 동작에는 지장이 없다. */
@@ -842,7 +952,7 @@ function loadLame(){
 function encodeMp3(f32, rate, onProgress){
   return new Promise(function(resolve, reject){
     var enc;
-    try{ enc = new window.lamejs.Mp3Encoder(1, rate, 32); }
+    try{ enc = new window.lamejs.Mp3Encoder(1, rate, REC_KBPS); }
     catch(e){ return reject(e); }
     var i16 = new Int16Array(f32.length);
     for(var k=0;k<f32.length;k++){
