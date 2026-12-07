@@ -114,11 +114,11 @@ input[type=text]:focus,textarea:focus{outline:2px solid var(--teal);outline-offs
   padding:14px 16px calc(14px + env(safe-area-inset-bottom));
 }
 .dock-inner{max-width:580px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
-.dock-status{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px}
+.dock-status{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;min-height:30px;flex-wrap:wrap}
 .tc{font-variant-numeric:tabular-nums;font-weight:700;font-size:17px;letter-spacing:.02em}
 .tc.live{color:var(--red)}
 .speed{display:flex;gap:6px}
-.chip{font:inherit;font-size:13px;font-weight:600;padding:5px 11px;border-radius:999px;
+.chip{font:inherit;font-size:13px;font-weight:600;padding:5px 10px;border-radius:999px;white-space:nowrap;
   border:1px solid var(--line);background:var(--card);color:var(--muted);cursor:pointer}
 .chip[aria-pressed=true]{background:var(--teal-soft);border-color:var(--teal);color:var(--teal)}
 
@@ -163,6 +163,34 @@ select:focus{outline:2px solid var(--teal);outline-offset:1px;border-color:var(-
 .err{color:var(--red);font-weight:600;font-size:14px;margin-top:10px}
 audio{width:100%;margin-top:12px}
 .hidden{display:none !important}
+
+/* ===== 중등 Reading 모드: 번호가 MR- 로 시작하면 자동으로 켜짐 (팔레트 A · 남색·코랄) ===== */
+body.ms{
+  --bg:#ECEEF4; --ink:#1B2133; --muted:#69708A; --line:#D5D9E5;
+  --sage:#5A6A94; --teal:#2E3D68; --teal-soft:#E1E5F1; --amber:#D8704A;
+}
+body.ms .dock{background:rgba(236,238,244,.94)}
+body.ms .note code{background:#E1E5F1}
+.badge{font-size:11px;font-weight:700;color:var(--teal);background:var(--teal-soft);border-radius:999px;padding:3px 9px;white-space:nowrap}
+.unit{font-size:12px;font-weight:700;color:var(--amber);letter-spacing:.04em;margin:0 0 2px}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:2px 0 16px}
+.fact{background:var(--teal-soft);border-radius:10px;padding:9px 6px;text-align:center;line-height:1.3}
+.fact b{display:block;font-size:18px;color:var(--teal);font-variant-numeric:tabular-nums}
+.fact span{font-size:12px;color:var(--muted)}
+.seg{display:flex;background:var(--bg);border-radius:10px;padding:3px;gap:3px;margin:0 0 14px}
+.seg button{flex:1;font:inherit;font-size:13px;font-weight:600;border:0;background:none;color:var(--muted);padding:8px 4px;border-radius:8px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--teal);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.seg button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+body.ms .passage{font-size:18px}
+body.ms .passage .ln{display:flex;gap:8px;padding-left:0;text-indent:0;margin:0 0 .5em;line-height:1.65}
+body.ms .passage .ln .n{flex:0 0 1.5em;font-family:'Pretendard Variable',Pretendard,system-ui,sans-serif;font-size:12px;font-weight:700;color:var(--muted);text-align:right;padding-top:.35em;user-select:none}
+body.ms .passage .ln .lt{flex:1;min-width:0}
+body.ms .passage .para{margin:0 0 .9em;text-indent:1.2em;line-height:1.75;word-spacing:.08em}
+body.ms .passage .para:last-child{margin-bottom:0}
+.passage .sl{color:var(--amber);font-weight:700;padding:0 .05em;user-select:none}
+.goal{height:9px;background:var(--line);border-radius:999px;overflow:hidden}
+.goal i{display:block;height:100%;background:var(--teal);border-radius:999px}
+.goalcap{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px}
 </style>
 </head>
 <body>
@@ -172,6 +200,7 @@ audio{width:100%;margin-top:12px}
     <div class="brand">
       <img src="logo.png" alt="Song &amp; Smith Academy" data-logo>
       <div class="wordmark">Song &amp; <b>S</b>mith <b>A</b>cademy</div>
+      <span class="badge hidden" id="msBadge">중등 Reading</span>
     </div>
     <button class="linkbtn" id="toHelp">선생님용</button>
   </header>
@@ -226,8 +255,10 @@ audio{width:100%;margin-top:12px}
   <section id="view-start" class="hidden">
     <div class="hero"><img src="logo.png" alt="Song &amp; Smith Academy" data-logo></div>
     <div class="card">
+      <p class="unit hidden" id="startUnit"></p>
       <h1 id="startTitle">지문 읽기</h1>
       <p class="meta" id="startMeta">듣기 → 녹음 → 확인 → 제출, 네 단계로 진행합니다.</p>
+      <div class="facts hidden" id="msFacts"></div>
       <div class="field">
         <label for="fCls">반</label>
         <select id="fCls"></select>
@@ -259,8 +290,12 @@ audio{width:100%;margin-top:12px}
     </div>
 
     <div class="card">
+      <p class="unit hidden" id="pUnit"></p>
       <h1 id="pTitle">지문</h1>
       <p class="meta" id="pMeta"></p>
+      <div class="seg hidden" id="msSeg" role="group" aria-label="지문 보기 방식">
+        <button type="button" data-m="para">문단</button><button type="button" data-m="line">한 문장씩</button><button type="button" data-m="chunk">끊어읽기</button>
+      </div>
       <div class="passage" id="pText"></div>
       <p class="note hidden" id="pBook" style="font-size:16px;padding:14px 0 4px">책을 보고 읽으세요. 화면에는 지문을 표시하지 않습니다.</p>
       <p class="hint" id="pHint">먼저 한 번 들어 보세요. 발음과 끊어 읽기에 집중합니다.</p>
@@ -336,8 +371,14 @@ var S = {
   endpoint: ENDPOINT,
   token: TOKEN,
   sent: false,
-  sending: false
+  sending: false,
+  ms: false,        // 중등 Reading 모드 (번호가 MR- 로 시작)
+  raw: "",          // 시트 원문 (끊어읽기 / 표시 포함)
+  view: "chunk",    // 중등 지문 보기: para 문단 · line 한 문장씩 · chunk 끊어읽기
+  words: 0,
+  goalSec: 0
 };
+var MS_WPM = 110;   // 중등 목표 속도(분당 단어). 목표 시간 = 단어 수 ÷ 110
 var wordEls = [], segs = [];
 var media = { active:false, stream:null, ctx:null, analyser:null, node:null, sink:null,
               chunks:[], samples:0, peak:0, raf:0, t0:0, timer:0 };
@@ -439,6 +480,69 @@ function setOn(hit){
   }
 }
 function clearHighlight(){ wordEls.forEach(function(el){ el.classList.remove("on"); }); }
+
+/* ---------------- 중등 Reading 지문 ----------------
+   시트 본문: 줄바꿈 = 문단, " / " = 끊어읽기(의미 단위). 원문은 / 를 빼면 교재와 같다.
+   보기 3가지 — 문단(책처럼) / 한 문장씩(번호) / 끊어읽기(번호 + /). 듣기·채점에는 / 를 뺀 글을 쓴다. */
+function stripChunks(t){ return String(t || "").replace(/— \/ /g, "—").replace(/ \/ /g, " "); }
+function msWords(para){
+  var out = [], sl = false;
+  para.trim().split(/\s+/).forEach(function(t){
+    if(t === "/"){ sl = true; return; }
+    out.push({ t:t, sl:sl }); sl = false;
+  });
+  return out;
+}
+function renderMS(){
+  var mode = S.view, html = "", wi = 0, n = 0;
+  segs = [];
+  S.raw.split(/\n+/).forEach(function(para){
+    if(!para.trim()) return;
+    var ws = msWords(para), k = 0;
+    var lines = splitLines(ws.map(function(w){ return w.t; }).join(" "));
+    html += mode === "para" ? '<p class="para">' : '<div class="pg">';
+    lines.forEach(function(line, li){
+      var cnt = line.split(" ").length, part = ws.slice(k, k + cnt), ranges = [], pos = 0, start = wi, inner = "";
+      k += cnt;
+      part.forEach(function(w, j){
+        if(j){
+          if(mode === "chunk" && w.sl) inner += ' <span class="sl" aria-hidden="true">/</span> ';
+          else if(!/—$/.test(part[j-1].t)) inner += " ";
+        }
+        ranges.push([pos, pos + w.t.length]);
+        pos += w.t.length + 1;
+        inner += '<span class="w" data-i="' + (wi++) + '">' + esc(w.t) + "</span>";
+      });
+      n++;
+      if(mode === "para") html += inner + (li < lines.length - 1 ? " " : "");
+      else html += '<span class="ln"><span class="n">' + n + '</span><span class="lt">' + inner + "</span></span>";
+      segs.push({ text: part.map(function(w){ return w.t; }).join(" "), start: start, ranges: ranges, pageEnd: li === lines.length - 1, head: false });
+    });
+    html += mode === "para" ? "</p>" : "</div>";
+  });
+  $("pText").innerHTML = html;
+  wordEls = Array.prototype.slice.call($("pText").querySelectorAll(".w"));
+  Array.prototype.forEach.call(document.querySelectorAll("#msSeg button"), function(b){
+    b.setAttribute("aria-pressed", String(b.dataset.m === mode));
+  });
+}
+function msSentences(){
+  var c = 0;
+  S.raw.split(/\n+/).forEach(function(p){ if(p.trim()) c += splitLines(msWords(p).map(function(w){ return w.t; }).join(" ")).length; });
+  return c;
+}
+function msUnitLabel(id){
+  var m = String(id).match(/^MR-L(\d+)-(\d+)-(\d+)$/i);
+  return m ? "LEVEL " + m[1] + " · UNIT " + m[2] + " · " + (+m[3]) : "";
+}
+$("msSeg").addEventListener("click", function(e){
+  var m = e.target && e.target.dataset && e.target.dataset.m;
+  if(!m || m === S.view) return;
+  if(speaking()) stopSpeak();
+  S.view = m;
+  try{ localStorage.setItem("rr_view", m); }catch(err){}
+  renderMS();
+});
 
 /* ---------------- step 1: 듣기 ----------------
    공식 음원이 있으면 그것을 쓴다. playbackRate는 음정을 유지한 채 속도만 바꾼다.
@@ -1165,7 +1269,8 @@ function go(step){
     var kb = Math.round(S.blob.size/1024);
     $("recInfo").innerHTML = S.peak < 0.02
       ? '<span style="color:var(--red);font-weight:600">소리가 거의 들어오지 않았습니다.</span> 마이크가 켜져 있는지, 다른 앱이 마이크를 쓰고 있지 않은지 확인하고 다시 녹음해 주세요.'
-      : "길이 " + mmss(S.dur*1000) + " · " + (kb > 1024 ? (kb/1024).toFixed(1) + "MB" : kb + "KB") + " · " + S.ext;
+      : "길이 " + mmss(S.dur*1000) + " · " + (kb > 1024 ? (kb/1024).toFixed(1) + "MB" : kb + "KB") + " · " + S.ext +
+        (S.ms && S.words && S.dur > 5 ? "<br>목표 " + mmss(S.goalSec*1000) + " · 내 속도 약 <b>" + Math.round(S.words / S.dur * 60) + "</b> 단어/분 (목표 " + MS_WPM + ")" : "");
     paintHeard();
   }
   show("heardWrap", step === 3);
@@ -1179,6 +1284,10 @@ function go(step){
     3:"내 녹음을 들어 보세요. 마음에 들지 않으면 다시 녹음할 수 있습니다.",
     4:"선생님께 보내면 끝입니다."
   };
+  if(S.ms && S.show){
+    hints[1] = "먼저 끝까지 들어 보세요. 끊어읽기에서는 / 에서 살짝 쉬어 읽습니다. 느리게 한 번, 원래 속도로 한 번 들으면 좋아요.";
+    hints[2] = "지문을 보면서 소리 내어 읽으세요. / 에서 살짝 쉬고, 틀려도 멈추지 말고 끝까지 갑니다. 목표 시간은 " + mmss(S.goalSec*1000) + "이에요.";
+  }
   $("pHint").textContent = hints[step];
   if(step === 4){
     $("sendNote").innerHTML = "파일 이름 <code>" + esc(filename()) + "</code> 으로 보냅니다.";
@@ -1246,10 +1355,17 @@ function paintDock(){
     } else if(recording()){
       st.innerHTML = '<span class="tc live"><span class="recdot"></span> ' + mmss(Date.now()-media.t0) + "</span>" +
                      '<span class="meter" id="meter">' + "<i></i>".repeat(20) + "</span>";
-      ac.innerHTML = '<button class="btn primary" id="aStop">녹음 끝내기</button>';
+      var goalHtml = "";
+      if(S.ms && S.goalSec){
+        var el = (Date.now() - media.t0) / 1000, g = S.goalSec;
+        goalHtml = '<div class="goal"><i style="width:' + Math.min(100, el / g * 100) + '%"></i></div>' +
+          '<div class="goalcap"><span>목표 ' + mmss(g*1000) + '</span><span>' +
+          (el <= g ? "남은 시간 " + mmss((g - el)*1000) : "괜찮아요, 끝까지 읽어요") + "</span></div>";
+      }
+      ac.innerHTML = goalHtml + '<button class="btn primary" id="aStop"' + (goalHtml ? ' style="margin-top:10px"' : "") + '>녹음 끝내기</button>';
       $("aStop").onclick = stopRec;
     } else {
-      st.innerHTML = '<span class="note">준비되면 눌러서 소리 내어 읽으세요.</span>';
+      st.innerHTML = '<span class="note">준비되면 눌러서 소리 내어 읽으세요.' + (S.ms && S.goalSec ? " 목표 " + mmss(S.goalSec*1000) : "") + "</span>";
       ac.innerHTML =
         '<div class="row">' +
           '<button class="btn rec" id="aRec">● 녹음 시작</button>' +
@@ -1355,15 +1471,32 @@ function loadById(id){
       $("loadMsg").innerHTML = '<span class="status-bad">이 번호의 지문이 없습니다.</span> ' + esc(id) + '<br>시트의 지문목록에 번호가 있는지 확인해 주세요.';
       return;
     }
-    S.pid = p.id; S.title = p.title || p.id; S.text = p.text || ""; S.show = !!p.show;
+    S.pid = p.id; S.title = p.title || p.id; S.show = !!p.show;
+    S.ms = /^MR-/i.test(p.id);
+    S.raw = p.text || "";
+    S.text = S.ms ? stripChunks(S.raw) : S.raw;
+    document.body.classList.toggle("ms", S.ms);
+    show("msBadge", S.ms); show("msSeg", S.ms && S.show && !!S.text);
+    show("startUnit", S.ms); show("pUnit", S.ms); show("msFacts", S.ms && !!S.text);
+    if(S.ms){
+      try{ S.view = localStorage.getItem("rr_view") || "chunk"; }catch(e){ S.view = "chunk"; }
+      S.words = (S.text.match(/[A-Za-z0-9][A-Za-z0-9’'.,-]*/g) || []).length;
+      S.goalSec = Math.max(20, Math.round(S.words / MS_WPM * 60));
+      $("startUnit").textContent = $("pUnit").textContent = msUnitLabel(p.id);
+      $("msFacts").innerHTML =
+        '<div class="fact"><b>' + S.words + '</b><span>단어</span></div>' +
+        '<div class="fact"><b>' + mmss(S.goalSec*1000).replace(/^0/, "") + '</b><span>목표 시간</span></div>' +
+        '<div class="fact"><b>' + msSentences() + '</b><span>문장</span></div>';
+    }
     var parts = parseAudio(p.audio);
     S.audio = parts.length ? parts.join(" ") : ""; S.audioFailed = false; S.localURL = "";
     if(parts.length) setupPlayer(parts);
-    if(S.show && S.text){ renderPassage(S.text); show("pBook", false); $("pText").classList.remove("hidden"); }
+    if(S.show && S.text){ if(S.ms) renderMS(); else renderPassage(S.text); show("pBook", false); $("pText").classList.remove("hidden"); }
     else { $("pText").innerHTML = ""; $("pText").classList.add("hidden"); show("pBook", true); }
 
     $("startTitle").textContent = S.title;
     $("startMeta").textContent = S.pid + " · 듣기 → 녹음 → 확인 → 제출";
+    document.title = (S.ms ? "중등 Reading · " : "읽기 녹음 · ") + S.title;
     fillPicker(classes);
     view("start");
   }).catch(function(err){
