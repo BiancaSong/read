@@ -552,6 +552,29 @@ var SPEEDS = [[0.7,"많이 느리게"],[0.85,"조금 느리게"],[1,"원래 속�
 function player(){ return $("modelAudio"); }
 function hasAudio(){ return !!S.localURL || (!!S.audio && !S.audioFailed); }
 
+/* 구글 드라이브 음원은 다른 사이트에서 바로 재생되지 않는다(드라이브가 막음).
+   드라이브 주소(…id=파일ID)면 학원 Apps Script(?audio=파일ID)로 받아 폰 안에서 재생한다.
+   Apps Script는 '읽기녹음 음원' 폴더 안의 파일만 돌려준다. */
+function driveId(u){
+  var m = String(u).match(/^https:\/\/(?:drive|docs)\.google\.com\/.*[?&]id=([\w-]{20,})/) ||
+          String(u).match(/^https:\/\/drive\.google\.com\/file\/d\/([\w-]{20,})/);
+  return m ? m[1] : "";
+}
+var audioCache = {};
+function resolveAudio(list){
+  return Promise.all(list.map(function(u){
+    var id = driveId(u);
+    if(!id || !ENDPOINT) return Promise.resolve(u);
+    if(audioCache[id]) return Promise.resolve(audioCache[id]);
+    return apiGet({ audio:id }).then(function(j){
+      if(!j || !j.ok || !j.b64) throw new Error((j && j.error) || "audio");
+      var bin = atob(j.b64), buf = new Uint8Array(bin.length);
+      for(var i=0;i<bin.length;i++) buf[i] = bin.charCodeAt(i);
+      return (audioCache[id] = URL.createObjectURL(new Blob([buf], { type: j.mime || "audio/mpeg" })));
+    });
+  }));
+}
+
 /* 음원주소 칸에 주소를 여러 개(띄어쓰기·줄바꿈·쉼표로 구분) 넣으면 차례대로 이어서 한 곡처럼 튼다.
    에이드 e북 음원이 쪽마다 따로 있어서 필요하다. 시간 표시·막대·5초 뒤로는 전체 기준. */
 var PL = { list: [], idx: 0, durs: [] };
@@ -648,6 +671,7 @@ function updateProgress(){
   fill.style.width = (dur ? Math.min(100, cur/dur*100) : 0) + "%";
 }
 function togglePlay(){
+  if(S.audioLoading) return;
   var A = player();
   if(A.paused){
     if(A.ended && PL.list.length > 1 && PL.idx === PL.list.length - 1){ loadPart(0, 0, true); return; }
@@ -1314,7 +1338,7 @@ function paintDock(){
         '<div class="bar" id="bar"><i id="barFill"></i></div>' +
         '<div class="row" style="margin-top:10px">' +
           '<button class="btn" id="aBack5" style="flex:0 0 96px">◀ 5초</button>' +
-          '<button class="btn primary" id="aPlay">' + (A.paused ? "음원 듣기" : "멈추기") + "</button>" +
+          '<button class="btn primary" id="aPlay"' + (S.audioLoading ? " disabled" : "") + ">" + (S.audioLoading ? "음원 불러오는 중…" : A.paused ? "음원 듣기" : "멈추기") + "</button>" +
         "</div>" +
         '<button class="btn" id="aNext" style="margin-top:10px"' + (S.listened ? "" : " disabled") + ">녹음하러 가기</button>" +
         '<button class="linkbtn" id="aPick" style="margin:6px auto 0;display:block">다른 음원 파일 열기</button>';
@@ -1490,7 +1514,22 @@ function loadById(id){
     }
     var parts = parseAudio(p.audio);
     S.audio = parts.length ? parts.join(" ") : ""; S.audioFailed = false; S.localURL = "";
-    if(parts.length) setupPlayer(parts);
+    S.audioLoading = false;
+    if(parts.length && parts.some(driveId) && ENDPOINT){
+      S.audioLoading = true;
+      var want = p.id;
+      resolveAudio(parts).then(function(urls){
+        if(S.pid !== want) return;
+        S.audioLoading = false; setupPlayer(urls); if(S.step === 1) paintDock();
+      }).catch(function(){
+        if(S.pid !== want) return;
+        S.audioLoading = false; S.audioFailed = true;
+        if(S.step === 1){
+          $("pHint").innerHTML = '<span style="color:var(--red);font-weight:600">음원을 불러오지 못했습니다.</span> 잠시 뒤 새로고침하거나, 기계 음성으로 진행하세요.';
+          paintDock();
+        }
+      });
+    } else if(parts.length) setupPlayer(parts);
     if(S.show && S.text){ if(S.ms) renderMS(); else renderPassage(S.text); show("pBook", false); $("pText").classList.remove("hidden"); }
     else { $("pText").innerHTML = ""; $("pText").classList.add("hidden"); show("pBook", true); }
 
