@@ -531,9 +531,12 @@ function msSentences(){
   S.raw.split(/\n+/).forEach(function(p){ if(p.trim()) c += splitLines(msWords(p).map(function(w){ return w.t; }).join(" ")).length; });
   return c;
 }
+var MS_BOOKS = { L: "DIVE INTO READING", RE: "READING EXPERT" };   // 번호의 교재 코드 → 화면에 보일 교재 이름
 function msUnitLabel(id){
-  var m = String(id).match(/^MR-L(\d+)-(\d+)-(\d+)$/i);
-  return m ? "LEVEL " + m[1] + " · UNIT " + m[2] + " · " + (+m[3]) : "";
+  var m = String(id).match(/^MR-([A-Z]+)(\d+)-(\d+)-(\d+)$/i);
+  if(!m) return "";
+  var book = MS_BOOKS[m[1].toUpperCase()] || m[1].toUpperCase();
+  return book + " " + m[2] + " · UNIT " + m[3] + " · " + (+m[4]);
 }
 $("msSeg").addEventListener("click", function(e){
   var m = e.target && e.target.dataset && e.target.dataset.m;
